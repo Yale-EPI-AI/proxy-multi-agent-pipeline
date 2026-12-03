@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 import networkx as nx
 
@@ -21,6 +21,7 @@ class EpiKnowledgeGraph:
 
     def __init__(self) -> None:
         self._graph = nx.DiGraph()
+        self.metadata: dict[str, Any] = {}
 
     # ── Node operations ───────────────────────────────────────────────────
 

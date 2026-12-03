@@ -9,9 +9,11 @@ import networkx as nx
 
 from .graph import EpiKnowledgeGraph
 from .queries import (
+    get_consensus_proxies,
     get_coverage_gaps,
     get_graph_stats,
     get_indicator_coverage_summary,
+    get_inter_model_conflicts,
 )
 from .schema import EdgeType, Inference, NodeType
 
@@ -43,16 +45,57 @@ def to_summary_report(
     lines: list[str] = []
     lines.append("# EPI Proxy Discovery Knowledge Graph — Summary Report\n")
 
+    # Determine build metadata (with fallback detection if built without GraphBuilder.metadata)
+    meta = getattr(graph, "metadata", {}) or {}
+    model_names: list[str] = list(meta.get("model_names") or [])
+    if not model_names:
+        seen_models: set[str] = set()
+        for _, _, edge in graph.get_edges_by_type(EdgeType.PROXY_FOR):
+            for m in getattr(edge, "models", []) or []:
+                if m:
+                    seen_models.add(m)
+        model_names = sorted(seen_models)
+    mode = meta.get("mode") or ("multi-model" if len(model_names) > 1 else "single-model")
+    is_multi_model = mode == "multi-model"
+
     # Overall stats
     stats = get_graph_stats(graph)
+    inferred_edges = stats.get(f"edge:{EdgeType.INFERRED_CANDIDATE.value}", 0)
+    base_edges = stats["total_edges"] - inferred_edges
+
     lines.append("## Graph Overview\n")
+    lines.append(f"- **Build mode**: {'Cross-LLM (multi-model)' if is_multi_model else 'Single-model'}")
+    if is_multi_model and model_names:
+        lines.append(f"- **Aggregated models ({len(model_names)})**: {', '.join(model_names)}")
     lines.append(f"- **Total nodes**: {stats['total_nodes']}")
-    lines.append(f"- **Total edges**: {stats['total_edges']}")
+    lines.append(f"- **Total edges**: {stats['total_edges']} ({base_edges} pre-reasoning + {inferred_edges} inferred)")
+    lines.append(f"- **Policy objectives**: {stats.get(f'node:{NodeType.POLICY_OBJECTIVE.value}', 0)}")
+    lines.append(f"- **Issue categories**: {stats.get(f'node:{NodeType.ISSUE_CATEGORY.value}', 0)}")
     lines.append(f"- **Indicators**: {stats.get(f'node:{NodeType.INDICATOR.value}', 0)}")
     lines.append(f"- **Proxy hypotheses**: {stats.get(f'node:{NodeType.PROXY_VARIABLE.value}', 0)}")
     lines.append(f"- **Data sources**: {stats.get(f'node:{NodeType.DATA_SOURCE.value}', 0)}")
     lines.append(f"- **Indicators with proxies**: {stats.get('indicators_with_proxies', 0)}")
     lines.append(f"- **Indicators without proxies**: {stats.get('indicators_without_proxies', 0)}")
+    if is_multi_model:
+        consensus_list = get_consensus_proxies(graph)
+        conflict_list = get_inter_model_conflicts(graph, inferences)
+        lines.append(
+            f"- **Multi-model consensus**: {len(consensus_list)} proxies independently confirmed by >= 2 models"
+        )
+        lines.append(
+            f"- **Inter-model contradictions**: {len(conflict_list)} proxies with conflicting verdicts/directions"
+        )
+    lines.append("")
+
+    # Full Node/Edge Summary table (matches epi-kg stdout)
+    lines.append("### Node/Edge Summary\n")
+    lines.append("| Type | Count |")
+    lines.append("|------|-------|")
+    for key, val in sorted(stats.items()):
+        if key.startswith("node:") or key.startswith("edge:"):
+            lines.append(f"| {key} | {val} |")
+    lines.append(f"| indicators_with_proxies | {stats.get('indicators_with_proxies', 0)} |")
+    lines.append(f"| indicators_without_proxies | {stats.get('indicators_without_proxies', 0)} |")
     lines.append("")
 
     # Indicator coverage table
@@ -74,8 +117,8 @@ def to_summary_report(
 
     # Coverage gaps
     gaps = get_coverage_gaps(graph)
+    lines.append(f"### Coverage Gaps ({len(gaps)} indicators with no proxies)\n")
     if gaps:
-        lines.append(f"### Coverage Gaps ({len(gaps)} indicators with no proxies)\n")
         gap_cats: dict[str, list[str]] = {}
         for tla in gaps:
             node = graph.get_node(f"indicator:{tla}")
@@ -83,7 +126,9 @@ def to_summary_report(
             gap_cats.setdefault(cat, []).append(tla)
         for cat, tlas in sorted(gap_cats.items()):
             lines.append(f"- **{cat}**: {', '.join(tlas)}")
-        lines.append("")
+    else:
+        lines.append("None — all indicators have at least one proxy hypothesis.")
+    lines.append("")
 
     # Detailed inventory of all proxies grouped by indicator
     lines.append("## Detailed Proxy Inventory by Indicator\n")
@@ -122,14 +167,26 @@ def to_summary_report(
         lines.append("")
 
     # Reasoning results
-    if inferences:
+    if inferences is not None:
         lines.append("## Reasoning Results\n")
+        lines.append(f"- **Total inferences generated**: {len(inferences)}\n")
+
+        if inferences:
+            inf_types: dict[str, int] = {}
+            for inf in inferences:
+                inf_types[inf.inference_type] = inf_types.get(inf.inference_type, 0) + 1
+            lines.append("### Inference Summary\n")
+            lines.append("| Inference Type | Count |")
+            lines.append("|----------------|-------|")
+            for itype, count in sorted(inf_types.items()):
+                lines.append(f"| {itype} | {count} |")
+            lines.append("")
 
         # 1. Multi-Model Consensus
         consensus = [i for i in inferences if i.inference_type == "multi_model_consensus"]
         if consensus:
             lines.append(f"### Multi-Model Consensus ({len(consensus)})\n")
-            lines.append("Proxies independently confirmed by >= 2 distinct models:\n")
+            lines.append("Proxies independently confirmed by >= 2 distinct models via ASP reasoning:\n")
             lines.append("| Target TLA | Proxy ID |")
             lines.append("|------------|----------|")
             for inf in consensus:

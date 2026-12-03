@@ -73,6 +73,11 @@ class GraphBuilder:
             self._load_multi_model_pipeline_results()
         else:
             self._load_pipeline_results()
+
+        self.kg.metadata.update({
+            "mode": "multi-model" if self.multi_model else "single-model",
+            "model_names": list(self.model_names),
+        })
         return self.kg
 
     # ── 3a. EPI hierarchy from master_variable_list.csv ───────────────────
